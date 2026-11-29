@@ -22,6 +22,27 @@ const STATUS_LABELS = {
   delivered:"Доставлен", completed:"Завершён", cancelled:"Отменён", rejected:"Отклонён"
 };
 const ACTIVE_STATUSES = ["new","confirmed","preparing","ready","assigned","picked_up","on_the_way"];
+const ADMIN_CREDENTIALS_KEY="admin_credentials";
+const ADMIN_PASSWORD_ITERATIONS=210000;
+function normalizeAdminUsername(value){return String(value||"").trim().toLocaleLowerCase("ru-RU");}
+function bytesToBase64(bytes){let raw="";for(const byte of bytes)raw+=String.fromCharCode(byte);return btoa(raw);}
+function base64ToBytes(value){const raw=atob(value);return Uint8Array.from(raw,ch=>ch.charCodeAt(0));}
+async function adminPasswordHash(password,salt,iterations=ADMIN_PASSWORD_ITERATIONS){
+  const key=await crypto.subtle.importKey("raw",new TextEncoder().encode(password),"PBKDF2",false,["deriveBits"]);
+  const bits=await crypto.subtle.deriveBits({name:"PBKDF2",hash:"SHA-256",salt,iterations},key,256);
+  return bytesToBase64(new Uint8Array(bits));
+}
+async function storedAdminCredentials(env){return await getSetting(env,ADMIN_CREDENTIALS_KEY,null);}
+async function adminLoginEnabled(env){return !!(await storedAdminCredentials(env)||env.DEMO_ADMIN_USERNAME&&env.DEMO_ADMIN_PASSWORD);}
+async function verifyAdminCredentials(env,username,password){
+  const stored=await storedAdminCredentials(env);
+  if(stored?.username&&stored?.salt&&stored?.passwordHash){
+    if(!safeEqual(normalizeAdminUsername(username),normalizeAdminUsername(stored.username)))return false;
+    const hash=await adminPasswordHash(password,base64ToBytes(stored.salt),Number(stored.iterations)||ADMIN_PASSWORD_ITERATIONS);
+    return safeEqual(hash,stored.passwordHash);
+  }
+  return !!(env.DEMO_ADMIN_USERNAME&&env.DEMO_ADMIN_PASSWORD&&safeEqual(String(username),env.DEMO_ADMIN_USERNAME)&&safeEqual(String(password),env.DEMO_ADMIN_PASSWORD));
+}
 
 async function storeConfigRevision(env){
   const row=await first(env,"SELECT updated_at FROM settings WHERE key='store_config'");
@@ -588,26 +609,17 @@ async function staffLogin(request,env){
   }
 }
 async function demoStaffLogin(request,env){
-  if(!env.DEMO_ADMIN_USERNAME||!env.DEMO_ADMIN_PASSWORD)return json({error:"Демо-вход отключён"},404);
+  if(!await adminLoginEnabled(env))return json({error:"Вход по логину и паролю не настроен"},404);
   if(!await reserveLoginAttempt(env,request))return loginRateLimited();
   const body=await bodyJson(request);
   if(typeof body?.username!=="string"||typeof body?.password!=="string"||
     body.username.length>80||body.password.length>256)return json({error:"Неверный логин или пароль"},401);
-  if(!safeEqual(body.username,env.DEMO_ADMIN_USERNAME)||!safeEqual(body.password,env.DEMO_ADMIN_PASSWORD))
+  if(!await verifyAdminCredentials(env,body.username,body.password))
     return json({error:"Неверный логин или пароль"},401);
-  if(body?.mode==="courier"){
-    const id="demo-courier",name="Демо-курьер";
-    await run(env,"INSERT OR IGNORE INTO staff(id,display_name,role,active,created_at) VALUES(?,?,'courier',1,?)",[id,name,now()]);
-    const staff=await first(env,"SELECT id,display_name FROM staff WHERE id=? AND role='courier' AND active=1",[id]);
-    if(!staff)return json({error:"Демо-курьер отключён"},403);
-    const token=await createSession(env,staff.id);
-    await logSystem(env,"info","auth","Вход демо-курьера",{staffId:staff.id});
-    return json({success:true,staff:{id:staff.id,name:staff.display_name,role:"courier",permissions:[]}},200,{"Set-Cookie":cookieHeader(token)});
-  }
   const owner=await resolveDemoOwner(env);
-  if(!owner)return json({error:"Демо-администратор отключён"},403);
+  if(!owner)return json({error:"Учётная запись владельца отключена"},403);
   const token=await createSession(env,owner.id);
-  await logSystem(env,"info","auth","Вход демо-администратора",{staffId:owner.id});
+  await logSystem(env,"info","auth","Вход владельца по логину и паролю",{staffId:owner.id});
   return json({success:true,staff:{id:owner.id,name:owner.display_name,role:"owner",permissions:PERMISSION_KEYS}},200,{"Set-Cookie":cookieHeader(token)});
 }
 // Categories are read solely from the Categories tab. D1 is not a category database.
@@ -809,7 +821,7 @@ export default {
         const detailed=await Promise.all(orders.map(row=>loadOrder(env,row.id)));
         return json({orders:detailed.filter(Boolean).map(customerOrder)});
       }
-      if(path==="/api/staff/login-options"&&request.method==="GET")return json({demoLoginEnabled:!!(env.DEMO_ADMIN_USERNAME&&env.DEMO_ADMIN_PASSWORD)});
+      if(path==="/api/staff/login-options"&&request.method==="GET")return json({passwordLoginEnabled:await adminLoginEnabled(env)});
       if(path==="/api/staff/demo-login"&&request.method==="POST")return await demoStaffLogin(request,env);
       if(path==="/api/staff/login"&&request.method==="POST")return await staffLogin(request,env);
       if(path==="/api/staff/session"&&request.method==="GET"){
@@ -847,6 +859,40 @@ export default {
         const requiredPermission=permissionForAdminRoute(path,request.method);
         if(!requiredPermission)return json({error:"Маршрут не найден"},404);
         if(!hasPermission(staff,requiredPermission))return json({error:"Недостаточно прав для этого действия"},403);
+        if(path==="/api/admin/credentials"){
+          if(staff.role!=="owner")return json({error:"Изменять данные входа может только владелец"},403);
+          const stored=await storedAdminCredentials(env);
+          const currentUsername=stored?.username||env.DEMO_ADMIN_USERNAME||"";
+          if(request.method==="GET")return json({username:currentUsername,configured:!!stored});
+          if(request.method==="PUT"){
+            const body=await bodyJson(request);
+            const username=String(body?.username||"").trim();
+            const currentPassword=String(body?.currentPassword||"");
+            const newPassword=String(body?.newPassword||"");
+            if(!/^[\\p{L}\\p{N}._-]{3,64}$/u.test(username))return json({error:"Логин: 3–64 символа, только буквы, цифры, точка, дефис и подчёркивание"},400);
+            if(!await verifyAdminCredentials(env,currentUsername,currentPassword))return json({error:"Текущий пароль указан неверно"},401);
+            if(newPassword&&newPassword.length<8)return json({error:"Новый пароль должен содержать не менее 8 символов"},400);
+            if(newPassword.length>128)return json({error:"Новый пароль слишком длинный"},400);
+            let passwordHash=stored?.passwordHash,salt=stored?.salt,iterations=Number(stored?.iterations)||ADMIN_PASSWORD_ITERATIONS;
+            if(newPassword){
+              const saltBytes=crypto.getRandomValues(new Uint8Array(16));
+              salt=bytesToBase64(saltBytes);
+              iterations=ADMIN_PASSWORD_ITERATIONS;
+              passwordHash=await adminPasswordHash(newPassword,saltBytes,iterations);
+            }else if(!stored){
+              const fallbackPassword=env.DEMO_ADMIN_PASSWORD;
+              if(!fallbackPassword)return json({error:"Укажите новый пароль"},400);
+              const saltBytes=crypto.getRandomValues(new Uint8Array(16));
+              salt=bytesToBase64(saltBytes);
+              passwordHash=await adminPasswordHash(fallbackPassword,saltBytes,iterations);
+            }
+            await setSetting(env,ADMIN_CREDENTIALS_KEY,{username,passwordHash,salt,iterations},staff.id);
+            const token=parseCookie(request,COOKIE),currentHash=token?await sha256(token):"";
+            if(currentHash)await run(env,"DELETE FROM sessions WHERE staff_id=? AND id_hash<>?",[staff.id,currentHash]);
+            await logSystem(env,"info","auth","Обновлены данные входа владельца",{staffId:staff.id});
+            return json({success:true,username});
+          }
+        }
         if(path==="/api/admin/appearance"&&request.method==="GET"){
           return json({appearance:sanitizeAdminAppearance(await getSetting(env,"admin_appearance",DEFAULT_ADMIN_APPEARANCE))});
         }

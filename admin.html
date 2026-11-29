@@ -385,19 +385,17 @@ tr:hover td{background:rgba(255,245,235,.045)!important}
   <div class="logo">VIOLET<b>SHOP</b></div>
   <div class="pill login-pill"><span class="dot"></span> Защищённый доступ</div>
   <h1>Пульт управления</h1>
-  <p>Войдите по одноразовому коду владельца или приглашению сотрудника. Покупатели не имеют доступа к этой панели.</p>
-  <div id="demo-login-panel" hidden>
+  <p>Введите логин и пароль владельца магазина.</p>
+  <div id="demo-login-panel">
     <form id="demo-login-form" class="grid">
-      <label>Логин<input id="demo-username" autocomplete="username" value="admin" required></label>
-      <label>Пароль<input id="demo-password" type="password" autocomplete="current-password" placeholder="admin" required></label>
+      <label>Логин<input id="demo-username" autocomplete="username" required></label>
+      <label>Пароль<input id="demo-password" type="password" autocomplete="current-password" required></label>
       <button class="btn primary" type="submit">Войти</button>
-      <button class="btn" type="submit" name="demo-mode" value="courier">Войти демо-курьером</button>
       <div id="demo-login-error" class="small login-error"></div>
     </form>
-    <p class="small muted demo-login-note">Демо-доступ: <b>admin / admin</b>. Не используйте эти данные в клиентских магазинах.</p>
   </div>
-  <details id="code-login-details" class="login-details">
-    <summary>Войти по коду приглашения</summary>
+  <details id="code-login-details" class="login-details" hidden>
+    <summary>Вход сотрудника по приглашению</summary>
     <form id="login-form">
       <label>Имя для первой настройки<input id="login-name" autocomplete="name" placeholder="Имя владельца"></label>
       <label>Код доступа<input id="login-code" type="password" autocomplete="one-time-code" placeholder="Вставьте код" required></label>
@@ -508,6 +506,16 @@ tr:hover td{background:rgba(255,245,235,.045)!important}
         <label class="full field-row"><input id="cfg-age-gate" type="checkbox"> Показывать подтверждение 18+ при входе на витрину</label>
         <div class="full"><button class="btn primary" type="submit">Сохранить настройки</button></div>
       </form></div>
+      <div class="panel" id="owner-credentials-panel" hidden>
+        <div class="panel-head"><div><h2>Вход в админку</h2><p>Логин и пароль владельца. После изменения остальные активные сессии будут завершены.</p></div></div>
+        <form id="owner-credentials-form" class="form-grid">
+          <label class="full">Новый логин<input id="owner-username" autocomplete="username" minlength="3" maxlength="64" required></label>
+          <label class="full">Текущий пароль<input id="owner-current-password" type="password" autocomplete="current-password" required></label>
+          <label>Новый пароль<input id="owner-new-password" type="password" autocomplete="new-password" minlength="8" maxlength="128" placeholder="Не менее 8 символов"></label>
+          <label>Повторите новый пароль<input id="owner-confirm-password" type="password" autocomplete="new-password" minlength="8" maxlength="128"></label>
+          <div class="full"><button class="btn primary" type="submit">Обновить вход</button></div>
+        </form>
+      </div>
     </section>
 
     <section id="page-promotions" class="section">
@@ -740,13 +748,12 @@ function navForRole(){
 async function loadLoginOptions(){
  try{
   const options=await api("/api/staff/login-options");
-  $("demo-login-panel").hidden=!options.demoLoginEnabled;
-  $("code-login-details").open=!options.demoLoginEnabled;
- }catch{$("code-login-details").open=true;}
+  $("demo-login-panel").hidden=!options.passwordLoginEnabled;
+ }catch{$("demo-login-panel").hidden=false;}
 }
 $("demo-login-form").onsubmit=async e=>{
  e.preventDefault();$("demo-login-error").textContent="";
- try{await api("/api/staff/demo-login",{method:"POST",body:JSON.stringify({username:$("demo-username").value,password:$("demo-password").value,mode:e.submitter?.value==="courier"?"courier":"owner"})});$("demo-password").value="";await boot();}
+ try{await api("/api/staff/demo-login",{method:"POST",body:JSON.stringify({username:$("demo-username").value,password:$("demo-password").value})});$("demo-password").value="";await boot();}
  catch(error){$("demo-login-error").textContent=error.message;}
 };
 async function boot(){
@@ -1209,6 +1216,12 @@ async function loadSettings(){
  $("cfg-age-gate").checked=c.ageGateEnabled!==false;
  const editable=canPermission("settings.manage");
  $("settings-form").querySelectorAll("input,textarea,button").forEach(field=>field.disabled=!editable);
+ const credentialsPanel=$("owner-credentials-panel");
+ credentialsPanel.hidden=state.staff?.role!=="owner";
+ if(state.staff?.role==="owner"){
+  const credentials=await api("/api/admin/credentials");
+  $("owner-username").value=credentials.username||"";
+ }
 }
 $("cfg-transfer-payment").onchange=()=>$("cfg-transfer-details").required=$("cfg-transfer-payment").checked;
 $("settings-form").onsubmit=async event=>{
@@ -1225,6 +1238,23 @@ $("settings-form").onsubmit=async event=>{
  try{
   const result=await api("/api/admin/settings",{method:"PUT",body:JSON.stringify(settings)});
   state.config=result.settings;toast("Настройки магазина сохранены");
+ }catch(error){toast(error.message);}
+};
+$("owner-credentials-form").onsubmit=async event=>{
+ event.preventDefault();
+ const newPassword=$("owner-new-password").value;
+ if(newPassword!==$("owner-confirm-password").value){toast("Новые пароли не совпадают");return;}
+ try{
+  const result=await api("/api/admin/credentials",{method:"PUT",body:JSON.stringify({
+   username:$("owner-username").value,
+   currentPassword:$("owner-current-password").value,
+   newPassword
+  })});
+  $("owner-username").value=result.username||"";
+  $("owner-current-password").value="";
+  $("owner-new-password").value="";
+  $("owner-confirm-password").value="";
+  toast("Данные для входа обновлены");
  }catch(error){toast(error.message);}
 };
 const promotionGroups=[["liquid","Жидкости"],["coil","Испарители"],["cartridge","Картриджи"]];
