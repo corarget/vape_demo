@@ -27,10 +27,9 @@ const ADMIN_PASSWORD_ITERATIONS=210000;
 function normalizeAdminUsername(value){return String(value||"").trim().toLocaleLowerCase("ru-RU");}
 function bytesToBase64(bytes){let raw="";for(const byte of bytes)raw+=String.fromCharCode(byte);return btoa(raw);}
 function base64ToBytes(value){const raw=atob(value);return Uint8Array.from(raw,ch=>ch.charCodeAt(0));}
-async function adminPasswordHash(password,salt,iterations=ADMIN_PASSWORD_ITERATIONS){
-  const key=await crypto.subtle.importKey("raw",new TextEncoder().encode(password),"PBKDF2",false,["deriveBits"]);
-  const bits=await crypto.subtle.deriveBits({name:"PBKDF2",hash:"SHA-256",salt,iterations},key,256);
-  return bytesToBase64(new Uint8Array(bits));
+async function adminPasswordHash(password,salt){
+  const saltText=typeof salt==="string"?salt:bytesToBase64(salt);
+  return sha256(saltText+"|"+String(password));
 }
 async function storedAdminCredentials(env){return await getSetting(env,ADMIN_CREDENTIALS_KEY,null);}
 async function adminLoginEnabled(env){return !!(await storedAdminCredentials(env)||env.DEMO_ADMIN_USERNAME&&env.DEMO_ADMIN_PASSWORD);}
@@ -38,7 +37,7 @@ async function verifyAdminCredentials(env,username,password){
   const stored=await storedAdminCredentials(env);
   if(stored?.username&&stored?.salt&&stored?.passwordHash){
     if(!safeEqual(normalizeAdminUsername(username),normalizeAdminUsername(stored.username)))return false;
-    const hash=await adminPasswordHash(password,base64ToBytes(stored.salt),Number(stored.iterations)||ADMIN_PASSWORD_ITERATIONS);
+    const hash=await adminPasswordHash(password,stored.salt);
     return safeEqual(hash,stored.passwordHash);
   }
   return !!(env.DEMO_ADMIN_USERNAME&&env.DEMO_ADMIN_PASSWORD&&safeEqual(String(username),env.DEMO_ADMIN_USERNAME)&&safeEqual(String(password),env.DEMO_ADMIN_PASSWORD));
