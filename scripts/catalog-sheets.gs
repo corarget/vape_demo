@@ -1,10 +1,12 @@
 /**
  * VIOLET SHOP — Google Sheets master catalog.
- * Bind this project to the existing spreadsheet (Extensions → Apps Script).
+ * Works both bound to a spreadsheet and as a standalone Apps Script project.
+ * Override SHOP.SPREADSHEET_ID via the SPREADSHEET_ID script property for another store.
  * Tabs: "Товары" and "Категории".
  * Google Sheets is the only persistent source of product/category records.
  */
 const SHOP = Object.freeze({
+  SPREADSHEET_ID: '1jNoG5NTnJZbNCx7iAq3S1CcuS0J1EDc8BWeW-nzKNtk',
   PRODUCTS: 'Товары',
   CATEGORIES: 'Категории',
   REFRESH_URL: 'https://violet-shop-staging.platondran.workers.dev/api/catalog?refresh=1'
@@ -17,7 +19,10 @@ const EDITABLE_PRODUCT_COLUMNS = new Set([
 ]);
 
 function onOpen() {
-  SpreadsheetApp.getUi().createMenu('Каталог магазина')
+  let ui;
+  try { ui = SpreadsheetApp.getUi(); }
+  catch (_) { console.log('Меню доступно только в проекте, привязанном к открытой таблице. Функции можно запускать из редактора.'); return; }
+  ui.createMenu('Каталог магазина')
     .addItem('Проверить категории и связи', 'validateShopCatalog')
     .addItem('Проверить фото категорий', 'checkCategoryImages')
     .addItem('Обновить кеш магазина', 'refreshShopCache')
@@ -25,8 +30,14 @@ function onOpen() {
     .addItem('Создать токен для API админки', 'createCatalogApiToken')
     .addToUi();
 }
+function showShopNotice_(message, fallbackMessage) {
+  try { SpreadsheetApp.getUi().alert(message); }
+  catch (_) { console.log(fallbackMessage || message); }
+}
 function shopSheets_() {
-  const book = SpreadsheetApp.getActiveSpreadsheet();
+  const spreadsheetId = String(PropertiesService.getScriptProperties().getProperty('SPREADSHEET_ID') || SHOP.SPREADSHEET_ID || '').trim();
+  const book = spreadsheetId ? SpreadsheetApp.openById(spreadsheetId) : SpreadsheetApp.getActiveSpreadsheet();
+  if (!book) throw new Error('Таблица не задана. Укажите её ID в SHOP.SPREADSHEET_ID или свойстве скрипта SPREADSHEET_ID.');
   const products = book.getSheetByName(SHOP.PRODUCTS);
   const categories = book.getSheetByName(SHOP.CATEGORIES);
   if (!products || !categories) throw new Error('Нужны вкладки «Товары» и «Категории».');
@@ -68,7 +79,7 @@ function validateShopCatalog() {
   const categoryIndex=ph.indexOf('category');
   const missing=[...new Set(data_(products).map(row=>String(row[categoryIndex]||'').trim()).filter(v=>v&&!mapped.has(v)))];
   if(missing.length)throw new Error('Категории без сопоставления: '+missing.join(', '));
-  SpreadsheetApp.getUi().alert('Проверено: '+rows.length+' категорий. Связи с товарами корректны.');
+  showShopNotice_('Проверено: '+rows.length+' категорий. Связи с товарами корректны.');
   return {categories:rows.length,missing};
 }
 function checkCategoryImages() {
@@ -89,19 +100,20 @@ function checkCategoryImages() {
         fail.push(id+' — HTTP '+response.getResponseCode()+', '+type);
     }catch(error){fail.push(id+' — '+error.message);}
   });
-  SpreadsheetApp.getUi().alert(fail.length?'Ошибки фото:\n'+fail.join('\n'):'Все '+rows.length+' изображений доступны и имеют корректный заголовок.');
+  showShopNotice_(fail.length?'Ошибки фото:\n'+fail.join('\n'):'Все '+rows.length+' изображений доступны и имеют корректный заголовок.');
 }
 function refreshShopCache(){
   const response=UrlFetchApp.fetch(SHOP.REFRESH_URL,{muteHttpExceptions:true});
   if(response.getResponseCode()!==200)throw new Error('Магазин вернул HTTP '+response.getResponseCode());
   const payload=JSON.parse(response.getContentText());
   if(payload.source!=='google-sheets'||!Array.isArray(payload.products))throw new Error('Некорректный ответ магазина');
-  SpreadsheetApp.getUi().alert('Чтение из таблицы проверено. Глобальная инвалидация кэша и история — через ручную проверку в админке.');
+  showShopNotice_('Чтение из таблицы проверено. Глобальная инвалидация кэша и история — через ручную проверку в админке.');
 }
 function createCatalogApiToken(){
   const token=Utilities.getUuid()+Utilities.getUuid();
   PropertiesService.getScriptProperties().setProperty('CATALOG_API_TOKEN',token);
-  SpreadsheetApp.getUi().alert('Скопируйте токен и задайте его как секрет Cloudflare GOOGLE_SHEETS_WRITE_TOKEN:\n'+token);
+  showShopNotice_('Скопируйте токен и задайте его как секрет Cloudflare GOOGLE_SHEETS_WRITE_TOKEN:\n'+token,
+    'Токен создан. Откройте настройки проекта → Свойства скрипта → CATALOG_API_TOKEN и скопируйте значение в секрет Cloudflare GOOGLE_SHEETS_WRITE_TOKEN. Повторный запуск заменит токен.');
 }
 function jsonResponse_(data){return ContentService.createTextOutput(JSON.stringify(data)).setMimeType(ContentService.MimeType.JSON);}
 function doPost(e){
