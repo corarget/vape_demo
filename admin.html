@@ -303,7 +303,16 @@ a{color:inherit}
 .card-body{background:linear-gradient(180deg,transparent,rgba(18,10,7,.18))!important}
 .price{font-weight:850!important;letter-spacing:-.035em}
 .stock{color:var(--glass-teal)!important}
-.detail{border-radius:30px!important}
+.detail{border:1px solid var(--glass-rim);border-radius:30px!important;padding:24px}
+.detail .back{margin-bottom:16px;max-width:100%;min-width:0}
+.detail .detail-art{margin:0 0 24px}
+.detail-title{overflow-wrap:anywhere}
+.detail .section-head{flex-wrap:wrap;align-items:baseline;gap:8px}
+/* Keep the action inside the card: backdrop-filter makes fixed children overlap it. */
+.detail-purchase{position:static;inset:auto;transform:none;width:100%;margin-top:24px;padding:0;border:0;background:transparent;box-shadow:none}
+.detail-purchase .primary{min-height:48px;line-height:1.4;white-space:normal;overflow-wrap:anywhere}
+.detail-purchase .primary:disabled{opacity:1;color:var(--glass-muted)!important;background:var(--glass-inner)!important;border-color:var(--glass-line)!important;box-shadow:none!important}
+.detail .unavailable-options summary{min-height:44px;align-content:center;line-height:1.4}
 .back,.icon-button,.text-button{border-radius:999px!important;background:var(--glass-inner)!important;border-color:var(--glass-line)!important}
 .option{border-radius:16px!important;background:var(--glass-inner)!important;border-color:var(--glass-line)!important}
 .option.selected{border-color:var(--glass-accent)!important;box-shadow:inset 0 0 0 1px var(--glass-accent)!important}
@@ -373,6 +382,8 @@ tr:hover td{background:rgba(255,245,235,.045)!important}
   body::after{display:none}
   .app{width:100%!important;padding-inline:10px!important}
   .logo{font-size:15px!important}
+  .detail{padding:16px;border-radius:24px!important}
+  .detail .detail-art{margin-bottom:16px;border-radius:16px}
   .app .search{grid-template-columns:minmax(0,1fr) 44px;gap:8px}
   .app .search #brand-filter{grid-column:1 / -1}
   .global-search{min-width:0!important}
